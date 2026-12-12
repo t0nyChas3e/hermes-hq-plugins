@@ -966,6 +966,92 @@ def test_bots_file_by_section_name_and_see_the_names(tmp_path):
     assert moved["section"] is None   # a bot may file the user's own task; empty takes it out
 
 
+PROJ = {"key": "/Users/me/Projects/demo", "label": "Demo"}
+
+
+def test_a_list_carries_its_project_and_an_older_app_keeps_it(tmp_path):
+    s = store(tmp_path)
+    out = s.put_sections([{"name": "Home", "project": PROJ}])["sections"]
+    assert out[0]["project"] == PROJ
+    listed = s.put_sections([{"id": out[0]["id"], "name": "Home"}])["sections"]   # `project` left out: kept
+    assert listed[0]["project"] == PROJ and s.get_sections()[0]["project"] == PROJ
+
+
+def test_a_project_link_is_checked_and_cleared_by_empty_or_null(tmp_path):
+    s = store(tmp_path)
+    sid = s.put_sections([{"name": "Home", "project": PROJ}])["sections"][0]["id"]
+    for empty in ("", None, {}):
+        s.put_sections([{"id": sid, "name": "Home", "project": PROJ}])
+        assert "project" not in s.put_sections([{"id": sid, "name": "Home", "project": empty}])["sections"][0]
+    bad = [{"key": "relative/dir", "label": "x"}, {"key": "/" + "a" * 512, "label": "x"}, {"key": 5}, "nope",
+           {"label": "Demo"}]
+    for value in bad:
+        assert "project" not in s.put_sections([{"name": "Home", "project": value}])["sections"][0]
+    long = s.put_sections([{"name": "Home", "project": {"key": "/Users/me/p", "label": "L" * 200}}])["sections"][0]
+    assert len(long["project"]["label"]) == tasks.SECTION_NAME_MAX
+
+
+def test_a_project_sits_on_one_list_and_linking_clears_the_old_holder(tmp_path):
+    s = store(tmp_path)
+    a, b = s.put_sections([{"name": "Home", "project": PROJ}, {"name": "Work"}])["sections"]
+    out = s.put_sections([a, {**b, "project": PROJ}])["sections"]   # Work just got it: Home loses it
+    assert "project" not in out[0] and out[1]["project"] == PROJ
+    both = s.put_sections([{"id": out[0]["id"], "name": "Home", "project": PROJ},
+                           {"id": out[1]["id"], "name": "Work"}])["sections"]
+    assert both[0]["project"] == PROJ and "project" not in both[1]
+    tie = s.put_sections([{"name": "X", "project": PROJ}, {"name": "Y", "project": PROJ}])["sections"]
+    assert [bool(x.get("project")) for x in tie] == [True, False]
+    other = {"key": "/Users/me/Projects/other", "label": "Other"}
+    two = s.put_sections([{"name": "X", "project": PROJ}, {"name": "Y", "project": other}])["sections"]
+    assert two[0]["project"] == PROJ and two[1]["project"] == other
+
+
+def test_other_list_writes_keep_the_link_and_the_one_holder_rule(tmp_path):
+    s, ctx, _ = wired(tmp_path)
+    s.put_sections([{"name": "Home", "project": PROJ}])
+    json.loads(ctx.tools["tasks_list"]({"scope": "all"}))   # mark_checked rewrites the lists whole
+    assert s.get_sections()[0]["project"] == PROJ
+    import sqlite3
+    twin = [{"id": "a", "name": "A", "project": PROJ}, {"id": "b", "name": "B", "project": PROJ}]
+    with sqlite3.connect(tmp_path / "tasks.db") as db:
+        s._save_sections(db, twin)
+    assert [bool(x.get("project")) for x in twin] == [True, False]
+
+
+def test_the_snapshot_says_project_links(tmp_path):
+    snap = store(tmp_path).list_response(None)
+    assert snap["project_links"] is True and snap["lists"] is True and snap["goal_bots"] is True
+
+
+def test_tasks_list_maps_lists_to_projects_and_sections_stay_names(tmp_path):
+    s, ctx, _ = wired(tmp_path)
+    s.put_sections([{"name": "Home", "project": PROJ}, {"name": "Work"}])
+    listed = json.loads(ctx.tools["tasks_list"]({"scope": "all"}))
+    assert listed["sections"] == ["Home", "Work"] and listed["project_lists"] == {"Home": "Demo"}
+    s.put_sections([{"name": "Work"}])
+    assert "project_lists" not in json.loads(ctx.tools["tasks_list"]({"scope": "all"}))
+
+
+def test_a_bot_naming_a_project_files_into_its_linked_list(tmp_path):
+    s, ctx, _ = wired(tmp_path)
+    s.put_sections([{"name": "Home", "project": PROJ}, {"name": "Demo"}, {"name": "Ops"}])
+    home = next(x for x in s.get_sections() if x["name"] == "Home")
+    s.put_sections([x if x["name"] != "Demo" else x for x in s.get_sections()])
+    s.put_sections([{"id": x["id"], "name": x["name"], **({"project": PROJ} if x["name"] == "Home" else {})}
+                    for x in s.get_sections() if x["name"] != "Demo"])
+    added = json.loads(ctx.tools["tasks_add"]({"title": "Ship the demo", "section": "demo"}))
+    assert added["section"] == home["id"] and added["filed"] == "Home"
+    again = json.loads(ctx.tools["tasks_add"]({"title": "Tidy the cupboard", "section": "Ops"}))
+    assert again["filed"] == "Ops"
+
+
+def test_a_lists_own_name_beats_a_project_label(tmp_path):
+    s, ctx, _ = wired(tmp_path)
+    s.put_sections([{"name": "Home", "project": PROJ}, {"name": "Demo"}])
+    added = json.loads(ctx.tools["tasks_add"]({"title": "Ship the demo", "section": "Demo"}))
+    assert added["filed"] == "Demo"
+
+
 def test_group_and_sort_settings(tmp_path):
     s = store(tmp_path)
     assert s.get_settings()["group"] == "smart" and s.get_settings()["sort"] == "smart"

@@ -815,6 +815,41 @@ DONE_RULE = ("That task is finished, so nothing more goes on it. If there is new
              "tasks_add (and its own source), and tell the user.")
 
 
+PROJECT_KEY_MAX = 512
+
+
+def _clean_project_link(value) -> dict | None:
+    """``{key, label}`` of the project a list is linked to (0.9.103): ``key`` is the project's folder (absolute-ish,
+    at most 512), ``label`` its name (at most ``SECTION_NAME_MAX``). Anything else, or empty, is no link."""
+    if not isinstance(value, dict):
+        return None
+    key = value.get("key")
+    key = key.strip() if isinstance(key, str) else ""
+    if not key or len(key) > PROJECT_KEY_MAX or not (key[0] in "/~" or key[1:3] in (":\\", ":/")):
+        return None
+    label = _text(value.get("label"), SECTION_NAME_MAX) or key.rstrip("/\\").rsplit("/", 1)[-1][:SECTION_NAME_MAX]
+    return {"key": key, "label": label} if label else None
+
+
+def _one_list_per_project(sections: list[dict], saved: dict | None = None) -> None:
+    """1:1 (0.9.103): a project key sits on one list. When several carry the same key, the one that just got it
+    (its saved key differs) keeps it, else the first; the others lose the link. Same write, in place."""
+    saved = saved or {}
+    holders: dict = {}
+    for s in sections:
+        link = s.get("project")
+        if link:
+            holders.setdefault(link["key"], []).append(s)
+    for key, group in holders.items():
+        if len(group) < 2:
+            continue
+        fresh = [s for s in group if (saved.get(s["id"]) or {}).get("project", {}).get("key") != key]
+        keeper = (fresh or group)[0]
+        for s in group:
+            if s is not keeper:
+                s.pop("project", None)
+
+
 def _clean_section(given: dict, old: dict | None = None) -> dict | None:
     """One list as it is saved: ``id`` and ``name``, and only when set ``color``, ``icon``, ``bot`` (who keeps it),
     ``adds: "ask"`` and ``today: false``. A key the caller left out keeps what was saved (an older app sends only
@@ -836,6 +871,9 @@ def _clean_section(given: dict, old: dict | None = None) -> dict | None:
     pick("bot", lambda v: isinstance(v, str) and bool(_PROFILE_NAME.match(v)))
     pick("adds", lambda v: v == "ask")
     pick("today", lambda v: v is False)
+    link = _clean_project_link(given["project"] if "project" in given else old.get("project"))
+    if link:   # 0.9.103: this list's project (the app shows its tasks on the project's page); sent empty/null clears it
+        out["project"] = link
     if old.get("checked_at") and out.get("bot") == old.get("bot"):
         out["checked_at"] = old["checked_at"]
     return out
@@ -1103,7 +1141,7 @@ class Store:
         return {"rev": current, "tasks": listed, "settings": self.get_settings(),
                 "sections": self.get_sections(), "pages": True, "ideas": self.new_ideas_count(),
                 "fields": True, "files": True, "lists": True, "offers": self.shown_offers(),
-                "goals": self.list_goals(), "goal_bots": True}
+                "goals": self.list_goals(), "goal_bots": True, "project_links": True}
 
     def new_ideas_count(self) -> int:
         """New ideas still fresh (ideas.py: one nobody acts on fades after FRESH_DAYS); 0 while Ideas is off."""
@@ -2014,7 +2052,11 @@ class Store:
         if by_id:
             raise TaskError(400, "No such section.")
         wanted = text.casefold()
-        return next((s["id"] for s in sections if s["name"].casefold() == wanted), None)
+        found = next((s["id"] for s in sections if s["name"].casefold() == wanted), None)
+        if found is None:   # 0.9.103: a project's name finds the list linked to it (a list's own name wins)
+            found = next((s["id"] for s in sections
+                          if ((s.get("project") or {}).get("label") or "").casefold() == wanted), None)
+        return found
 
     def put_sections(self, sections: list) -> dict:
         """``PUT /tasks/sections``: the whole list, in order (new ones without an id get one). A section left out
@@ -2030,6 +2072,7 @@ class Store:
                     continue
                 seen.add(one["id"])
                 clean.append(one)
+            _one_list_per_project(clean, saved)
             db.execute("insert into meta (key, value) values ('sections', ?) on conflict(key) do update"
                        " set value=excluded.value", (json.dumps(clean, ensure_ascii=False),))
             gone = [row[0] for row in db.execute("select distinct section from tasks where section is not null")
@@ -2043,6 +2086,7 @@ class Store:
         return {s["id"]: s["name"] for s in self.get_sections()}
 
     def _save_sections(self, db, sections: list[dict]) -> None:
+        _one_list_per_project(sections)   # 0.9.103: whatever writes lists, a project key stays on one
         db.execute("insert into meta (key, value) values ('sections', ?) on conflict(key) do update"
                    " set value=excluded.value", (json.dumps(sections, ensure_ascii=False),))
 
@@ -3125,6 +3169,9 @@ def register_tools(ctx, store_for: Callable[[], Store], profile: Callable[[], st
         out = {"tasks": [compact(t, names, pages.get(t["id"]), goal_names) for t in tasks]}
         if names:
             out["sections"] = list(names.values())
+        linked = {s["name"]: s["project"]["label"] for s in sections if s.get("project")}
+        if linked:   # 0.9.103: which list belongs to which project; `sections` stays a list of names
+            out["project_lists"] = linked
         kept = [s["name"] for s in sections if s.get("bot") == bot]
         if kept:   # 0.9.55
             out["you_keep"] = kept
@@ -3152,6 +3199,9 @@ def register_tools(ctx, store_for: Callable[[], Store], profile: Callable[[], st
         sections = store.get_sections()
         wanted = _text(args.get("section"), SECTION_NAME_MAX)
         section = next((s for s in sections if wanted and wanted.casefold() in (s["name"].casefold(), s["id"])), None)
+        if section is None and wanted:   # 0.9.103: a project's name files into its linked list
+            section = next((s for s in sections
+                            if ((s.get("project") or {}).get("label") or "").casefold() == wanted.casefold()), None)
         theirs = args.get("who") not in ("bot",)
         if section is None and not wanted and theirs:
             kept = [s for s in sections if s.get("bot") == bot]

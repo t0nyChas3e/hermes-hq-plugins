@@ -820,12 +820,12 @@ PROJECT_KEY_MAX = 512
 
 def _clean_project_link(value) -> dict | None:
     """``{key, label}`` of the project a list is linked to (0.9.103): ``key`` is the project's folder (absolute-ish,
-    at most 512), ``label`` its name (at most ``SECTION_NAME_MAX``). Anything else, or empty, is no link."""
+    or ``id:<bot>/<id>`` for a project with no folder; at most 512), ``label`` its name (at most ``SECTION_NAME_MAX``). Anything else, or empty, is no link."""
     if not isinstance(value, dict):
         return None
     key = value.get("key")
     key = key.strip() if isinstance(key, str) else ""
-    if not key or len(key) > PROJECT_KEY_MAX or not (key[0] in "/~" or key[1:3] in (":\\", ":/")):
+    if not key or len(key) > PROJECT_KEY_MAX or not (key[0] in "/~" or key[1:3] in (":\\", ":/") or key.startswith("id:")):
         return None
     label = _text(value.get("label"), SECTION_NAME_MAX) or key.rstrip("/\\").rsplit("/", 1)[-1][:SECTION_NAME_MAX]
     return {"key": key, "label": label} if label else None

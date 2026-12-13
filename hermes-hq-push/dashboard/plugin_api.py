@@ -1156,6 +1156,9 @@ class SectionIn(BaseModel):
     bot: str | None = Field(default=None, max_length=64)
     adds: str | None = Field(default=None, pattern="^(auto|ask)$")
     today: bool | None = None
+    # 0.9.104: the project this list is the task list of, {key, label}; null or {} clears it. Without this field the route
+    # dropped it (0.9.103's link never reached the store over HTTP; the store's own tests called it directly).
+    project: dict | None = None
 
 
 class OfferAnswerIn(BaseModel):

@@ -2003,3 +2003,33 @@ def test_main_chat_can_tick_and_untick_users_steps_and_background_reports_skippe
     unticked = json.loads(ctx.tools["tasks_update"]({"id": task["id"], "undone_steps": [theirs]}, session_id="s_main"))
     assert "error" not in unticked and unticked["steps"][1]["done"] is False
     assert any("Unticked “Book it” (from chat)" in e["text"] for e in unticked["log"] if e.get("kind") == "change")
+
+
+# 0.9.104: the route's own model dropped `project` (the store's tests called put_sections directly and never saw it).
+
+def test_the_sections_route_keeps_and_clears_a_lists_project(client):
+    put = lambda sections: client.put(f"{BASE}/tasks/sections", json={"sections": sections})
+    made = put([{"id": "", "name": "Demo", "project": PROJ}]).json()["sections"]
+    assert made[0]["project"] == PROJ
+    assert client.get(f"{BASE}/tasks").json()["sections"][0]["project"] == PROJ     # kept across a read
+    assert client.get(f"{BASE}/tasks").json()["project_links"] is True
+    sid = made[0]["id"]
+    same = put([{"id": sid, "name": "Demo", "project": PROJ, "color": "", "icon": "", "bot": "", "adds": "auto", "today": True}])
+    assert same.json()["sections"][0]["project"] == PROJ                             # the app's whole-list write
+    older = put([{"id": sid, "name": "Demo"}]).json()["sections"]                    # an older app: left out keeps it
+    assert older[0]["project"] == PROJ
+    assert "project" not in put([{"id": sid, "name": "Demo", "project": None}]).json()["sections"][0]
+
+
+def test_a_task_filed_in_a_project_list_over_the_routes_stays_there(client):
+    sid = client.put(f"{BASE}/tasks/sections", json={"sections": [{"id": "", "name": "Demo", "project": PROJ}]}).json()["sections"][0]["id"]
+    made = client.post(f"{BASE}/tasks", json={"title": "Write the intro", "who": "me", "section": sid}).json()
+    assert made["section"] == sid
+    listing = client.get(f"{BASE}/tasks").json()
+    assert [t["section"] for t in listing["tasks"]] == [sid] and listing["sections"][0]["project"] == PROJ
+
+
+def test_a_folderless_project_key_can_be_linked(client):   # the app's key for a project with no folder: id:<bot>/<id>
+    link = {"key": "id:otto/p1", "label": "Sketchbook"}
+    out = client.put(f"{BASE}/tasks/sections", json={"sections": [{"id": "", "name": "Sketchbook", "project": link}]}).json()
+    assert out["sections"][0]["project"] == link
